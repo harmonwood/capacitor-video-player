@@ -70,7 +70,7 @@ jobs:
           fi
 
   publish-npm:
-    needs: [validate-version]
+    needs: [validate-version, test-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
