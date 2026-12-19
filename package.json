@@ -1,7 +1,7 @@
 {
-  "name": "capacitor-video-player",
-  "version": "6.0.2",
-  "description": "custom Native Capacitor plugin to play a video",
+  "name": "@dwbn/capacitor-video-player",
+  "version": "9.0.0",
+  "description": "Native fullscreen video player for Capacitor 9 (Android, iOS, Web): Media3 / AVPlayer, HLS and DASH, subtitles, picture-in-picture, Chromecast, Widevine DRM.",
   "main": "dist/plugin.cjs.js",
   "module": "dist/esm/index.js",
   "type": "module",
@@ -11,73 +11,92 @@
     "android/src/main/",
     "android/build.gradle",
     "dist/",
-    "ios/Plugin/",
-    "CapacitorVideoPlayer.podspec"
+    "ios/Sources/",
+    "Package.swift",
+    "DwbnCapacitorVideoPlayer.podspec",
+    "android/proguard-rules.pro"
   ],
   "author": "Jean Pierre Quéau",
   "license": "MIT",
   "engines": {
-    "node": ">=16.0.0"
+    "node": ">=24.0.0"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/harmonwood/capacitor-video-player.git"
+    "url": "git+https://github.com/phiamo/capacitor-video-player.git"
   },
   "bugs": {
-    "url": "https://github.com/harmonwood/capacitor-video-player/issues"
+    "url": "https://github.com/phiamo/capacitor-video-player/issues"
   },
-  "homepage": "https://www.capacitorvideoplayer.com",
+  "homepage": "https://github.com/phiamo/capacitor-video-player#readme",
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "provenance": true
+  },
   "keywords": [
     "capacitor",
+    "capacitor-plugin",
     "plugin",
-    "native"
+    "native",
+    "ionic",
+    "video",
+    "video-player",
+    "media3",
+    "exoplayer",
+    "avplayer",
+    "hls",
+    "dash",
+    "subtitles",
+    "picture-in-picture",
+    "chromecast",
+    "drm",
+    "widevine"
   ],
   "scripts": {
     "verify": "npm run verify:ios && npm run verify:android && npm run verify:web",
-    "verify:ios": "cd ios && pod install && xcodebuild -workspace Plugin.xcworkspace -scheme Plugin -destination generic/platform=iOS && cd ..",
+    "verify:ios": "xcodebuild -scheme DwbnCapacitorVideoPlayer -destination generic/platform=iOS",
     "verify:android": "cd android && ./gradlew clean build test && cd ..",
     "verify:web": "npm run build",
     "lint": "npm run eslint && npm run prettier -- --check && npm run swiftlint -- lint",
     "fmt": "npm run eslint -- --fix && npm run prettier -- --write && npm run swiftlint -- autocorrect --format",
-    "eslint": "eslint . --ext ts",
-    "prettier": "prettier \"**/*.{css,html,ts,js,java}\"",
+    "eslint": "eslint .",
+    "prettier": "prettier \"**/*.{css,html,ts,js,java}\" --plugin=prettier-plugin-java",
     "swiftlint": "node-swiftlint",
     "docgen": "docgen --api CapacitorVideoPlayerPlugin  --output-readme docs/API.md --output-json dist/docs.json",
-    "build": "npm run clean && npm run docgen && tsc && rollup -c rollup.config.js",
+    "build": "npm run clean && ./node_modules/.bin/tsc && ./node_modules/.bin/rollup -c rollup.config.mjs",
     "clean": "rimraf ./dist",
     "watch": "tsc --watch",
-    "test": "echo \"No test specified\"",
-    "prepublishOnly": "npm run build && npm run docgen"
+    "test": "vitest run && npm run build",
+    "prepublishOnly": "npm run build"
   },
   "devDependencies": {
-    "@capacitor/android": "^6.2.0",
-    "@capacitor/core": "^6.2.0",
-    "@capacitor/docgen": "^0.3.0",
-    "@capacitor/ios": "^6.2.0",
-    "@ionic/eslint-config": "^0.4.0",
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/docgen": "^0.3.1",
+    "@capacitor/ios": "^9.0.0",
+    "@ionic/eslint-config": "^0.5.0",
     "@ionic/prettier-config": "^4.0.0",
     "@ionic/swiftlint-config": "^2.0.0",
-    "@rollup/plugin-commonjs": "^28.0.2",
-    "@rollup/plugin-node-resolve": "^16.0.0",
-    "eslint": "^8.57.1",
-    "hls.js": "^1.5.18",
-    "prettier": "~3.4.2",
-    "prettier-plugin-java": "~2.6.5",
-    "rimraf": "^6.0.1",
-    "rollup": "^4.28.1",
+    "@rollup/plugin-commonjs": "^29.0.3",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@types/node": "^26.6.2",
+    "eslint": "^10.0.0",
+    "hls.js": "^1.7.3",
+    "prettier": "^3.9.8",
+    "prettier-plugin-java": "^2.10.4",
+    "rimraf": "^6.1.3",
+    "rollup": "^4.63.4",
     "swiftlint": "^2.0.0",
-    "typescript": "~5.7.2",
-    "@types/node": "^22.10.2"
+    "typescript": "^6.0.3",
+    "vitest": "^5.0.1"
   },
   "peerDependencies": {
-    "@capacitor/core": "^6.0.0",
+    "@capacitor/core": ">=9.0.0",
     "hls.js": "^1.4.0"
   },
   "prettier": "@ionic/prettier-config",
   "swiftlint": "@ionic/swiftlint-config",
-  "eslintConfig": {
-    "extends": "@ionic/eslint-config/recommended"
-  },
   "capacitor": {
     "ios": {
       "src": "ios"

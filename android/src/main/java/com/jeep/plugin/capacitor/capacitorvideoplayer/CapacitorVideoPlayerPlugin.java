@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.UiModeManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Build;
@@ -12,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import androidx.fragment.app.Fragment;
+import androidx.media3.common.util.UnstableApi;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -26,9 +28,16 @@ import com.jeep.plugin.capacitor.capacitorvideoplayer.Notifications.Notification
 import com.jeep.plugin.capacitor.capacitorvideoplayer.PickerVideo.PickerVideoFragment;
 import com.jeep.plugin.capacitor.capacitorvideoplayer.Utilities.FilesUtils;
 import com.jeep.plugin.capacitor.capacitorvideoplayer.Utilities.FragmentUtils;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
+@UnstableApi
 @CapacitorPlugin(
     name = "CapacitorVideoPlayer",
     permissions = {
@@ -40,6 +49,8 @@ import java.util.Map;
 )
 public class CapacitorVideoPlayerPlugin extends Plugin {
 
+    private static CapacitorVideoPlayerPlugin pluginInstance;
+
     // Permission alias constants
     private static final String PERMISSION_DENIED_ERROR = "Unable to access media videos, user denied permission request";
 
@@ -48,6 +59,8 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
 
     private CapacitorVideoPlayer implementation;
     private static final String TAG = "CapacitorVideoPlayer";
+    private static final String PREFS_LAST_KNOWN = "CapacitorVideoPlayer.lastKnown";
+    private static final String KEY_PREFIX_LAST_POS = "lastKnownPosition.";
     private final int frameLayoutViewId = 256;
     private final int pickerLayoutViewId = 257;
 
@@ -81,17 +94,68 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
     private String subtitle = "";
     private String language = "";
     private JSObject subTitleOptions;
+    private List<SubtitleTrack> subtitleTracks = new ArrayList<>();
+    private String selectedSubtitleId = null;
+    private int positionUpdateInterval = 5;
+    private JSObject drmOptions;
+    private long initialSeekMs = 0;
     private final JSObject ret = new JSObject();
 
 
 
   @Override
   public void load() {
+      pluginInstance = this;
       // Get context
       this.context = getContext();
       implementation = new CapacitorVideoPlayer(this.context);
       this.filesUtils = new FilesUtils(this.context);
       this.fragmentUtils = new FragmentUtils(getBridge());
+  }
+
+  @Override
+  protected void handleOnDestroy() {
+      if (pluginInstance == this) {
+          pluginInstance = null;
+      }
+      super.handleOnDestroy();
+  }
+
+  public static CapacitorVideoPlayerPlugin getInstance() {
+      return pluginInstance;
+  }
+
+  /** Exposed for {@link FullscreenExoPlayerFragment}; {@link Plugin#notifyListeners} is protected. */
+  public void notifyJeepCapVideoPlayerBackground(JSObject data) {
+      notifyListeners("jeepCapVideoPlayerBackground", data);
+  }
+
+  public void notifyJeepCapVideoPlayerPipStart(JSObject data) {
+      notifyListeners("jeepCapVideoPlayerPipStart", data);
+  }
+
+  public void notifyJeepCapVideoPlayerPipStop(JSObject data) {
+      notifyListeners("jeepCapVideoPlayerPipStop", data);
+  }
+
+  public void notifyJeepCapVideoPlayerError(JSObject data) {
+      notifyListeners("jeepCapVideoPlayerError", data);
+  }
+
+  private void persistLastKnownVideoPosition(String playerId, double seconds) {
+    if (this.context == null || playerId == null) {
+      return;
+    }
+    SharedPreferences p = this.context.getSharedPreferences(PREFS_LAST_KNOWN, Context.MODE_PRIVATE);
+    p.edit().putFloat(KEY_PREFIX_LAST_POS + playerId, (float) seconds).apply();
+  }
+
+  private float readLastKnownVideoPosition(String playerId) {
+    if (this.context == null || playerId == null) {
+      return 0f;
+    }
+    return this.context.getSharedPreferences(PREFS_LAST_KNOWN, Context.MODE_PRIVATE)
+        .getFloat(KEY_PREFIX_LAST_POS + playerId, 0f);
   }
 
   @PermissionCallback
@@ -128,6 +192,9 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
         this.call = call;
         ret.put("method", "initPlayer");
         ret.put("result", false);
+        ret.remove("code");
+        ret.remove("message");
+        drmOptions = null;
         // Check if running on a TV Device
         isTV = isDeviceTV(context);
         Log.d(TAG, "**** isTV " + isTV + " ****");
@@ -189,12 +256,60 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                 call.resolve(ret);
                 return;
             }
-            if (call.getData().has("subtitle")) {
+            JSObject drm = call.getObject("drm");
+            if (drm != null && VideoDrm.getProvider() == null) {
+                ret.put("result", false);
+                ret.put("code", VideoDrm.CODE_NO_PROVIDER);
+                call.resolve(ret);
+                return;
+            }
+            drmOptions = drm;
+            initialSeekMs = 0;
+            Double seekSeconds = call.getDouble("seektime");
+            if (seekSeconds != null && seekSeconds > 0 && Double.isFinite(seekSeconds)) {
+                initialSeekMs = Math.round(seekSeconds * 1000.0);
+            }
+            // Handle subtitle tracks (new API with backward compatibility)
+            subtitleTracks.clear();
+            if (call.getData().has("subtitles")) {
+                // New API: multiple subtitle tracks
+                try {
+                    JSONArray subtitlesArray = call.getData().getJSONArray("subtitles");
+                    for (int i = 0; i < subtitlesArray.length(); i++) {
+                        JSONObject trackObj = subtitlesArray.getJSONObject(i);
+                        SubtitleTrack track = new SubtitleTrack();
+                        track.setId(trackObj.optString("id", "track" + i));
+                        track.setUrl(trackObj.optString("url", ""));
+                        track.setLanguage(trackObj.optString("language", "en"));
+                        track.setLabel(trackObj.optString("label", track.getLanguage()));
+                        track.setMimeType(trackObj.optString("mimeType", null));
+                        track.setDefault(trackObj.optBoolean("isDefault", false));
+                        track.setForced(trackObj.optBoolean("isForced", false));
+                        subtitleTracks.add(track);
+                    }
+                } catch (JSONException e) {
+                    Log.e(TAG, "Error parsing subtitles array: " + e.getMessage());
+                }
+            } else if (call.getData().has("subtitle")) {
+                // Backward compatibility: single subtitle
+                Log.w(TAG, "The 'subtitle' option is deprecated. Use 'subtitles' array instead.");
                 subtitle = call.getString("subtitle");
+                language = call.getData().has("language") ? call.getString("language") : "en";
+                // Convert to new format
+                SubtitleTrack track = new SubtitleTrack();
+                track.setId(language);
+                track.setUrl(subtitle);
+                track.setLanguage(language);
+                track.setLabel(language);
+                track.setDefault(true);
+                subtitleTracks.add(track);
             }
-            if (call.getData().has("language")) {
-                language = call.getString("language");
-            }
+            
+            // Get selected subtitle ID
+            if (call.getData().has("selectedSubtitleId")) {
+                selectedSubtitleId = call.getString("selectedSubtitleId");
+            } 
+            
             subTitleOptions = new JSObject();
             if (call.getData().has("subtitleOptions")) {
                 subTitleOptions = call.getObject("subtitleOptions");
@@ -230,6 +345,14 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                 _artwork = call.getString("artwork");
             }
             artwork = _artwork;
+            int _positionUpdateInterval = 5;
+            if (call.getData().has("positionUpdateInterval")) {
+                _positionUpdateInterval = call.getInt("positionUpdateInterval");
+                if (_positionUpdateInterval <= 0) {
+                    _positionUpdateInterval = 5;
+                }
+            }
+            positionUpdateInterval = _positionUpdateInterval;
             AddObserversToNotificationCenter();
             Log.v(TAG, "display url: " + url);
             Log.v(TAG, "display subtitle: " + subtitle);
@@ -466,6 +589,23 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
             ret.put("message", "player is not defined");
             call.resolve(ret);
         }
+    }
+
+    @PluginMethod
+    public void getLastKnownPosition(final PluginCall call) {
+        this.call = call;
+        JSObject ret = new JSObject();
+        ret.put("method", "getLastKnownPosition");
+        String playerId = call.getString("playerId");
+        if (playerId == null) {
+            ret.put("result", false);
+            ret.put("message", "Must provide a PlayerId");
+            call.resolve(ret);
+            return;
+        }
+        ret.put("result", true);
+        ret.put("value", (double) readLastKnownVideoPosition(playerId));
+        call.resolve(ret);
     }
 
     @PluginMethod
@@ -895,6 +1035,57 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
             );
     }
 
+    @PluginMethod
+    public void exitFullScreen(PluginCall call) {
+        this.call = call;
+        bridge
+            .getActivity()
+            .runOnUiThread(
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        JSObject ret = new JSObject();
+                        ret.put("method", "exitFullScreen");
+                        
+                        // Get playerId from options
+                        String playerId = call.getString("playerId");
+                        if (playerId == null || playerId.isEmpty()) {
+                            playerId = "fullscreen";
+                        }
+                        
+                        // Check if the playerId matches and mode is fullscreen
+                        if ("fullscreen".equals(mode) && playerId.equals(fsPlayerId)) {
+                            if (fsFragment != null) {
+                                // Pause the video if it's playing
+                                if (fsFragment.isPlaying()) {
+                                    fsFragment.pause();
+                                }
+                                
+                                // Exit the fullscreen fragment
+                                fsFragment.playerExit();
+                                
+                                // Reset the mode and player ID
+                                mode = null;
+                                fsPlayerId = "fullscreen";
+                                
+                                ret.put("result", true);
+                                ret.put("value", true);
+                                call.resolve(ret);
+                            } else {
+                                ret.put("result", false);
+                                ret.put("message", "Fullscreen fragment is not defined");
+                                call.resolve(ret);
+                            }
+                        } else {
+                            ret.put("result", false);
+                            ret.put("message", "Invalid player mode or playerId mismatch");
+                            call.resolve(ret);
+                        }
+                    }
+                }
+            );
+    }
+
     public boolean isDeviceTV(Context context) {
         //Since Android TV is only API 21+ that is the only time we will compare configurations
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -942,7 +1133,10 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
               isTV,
               playerId,
               false,
-              null
+              null,
+              subtitleTracks,
+              selectedSubtitleId,
+              positionUpdateInterval
             );
           } else {
             Map<String, Object> info = new HashMap<String, Object>() {
@@ -970,6 +1164,9 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
     }
 
     private void AddObserversToNotificationCenter() {
+        // initPlayer can run again while a player is on screen (in-place DRM re-init). Start from
+        // a clean slate so every native event reaches JS once, not once per initPlayer.
+        NotificationCenter.defaultCenter().removeAllNotifications();
         NotificationCenter
             .defaultCenter()
             .addMethodForNotification(
@@ -1018,6 +1215,102 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
         NotificationCenter
             .defaultCenter()
             .addMethodForNotification(
+                "playerItemPositionUpdate",
+                new MyRunnable() {
+                    @Override
+                    public void run() {
+                        JSObject data = new JSObject();
+                        data.put("fromPlayerId", this.getInfo().get("fromPlayerId"));
+                        Object currentTimeObj = this.getInfo().get("currentTime");
+                        Object durationObj = this.getInfo().get("duration");
+                        if (currentTimeObj instanceof String) {
+                            data.put("currentTime", Double.parseDouble((String) currentTimeObj));
+                        } else {
+                            data.put("currentTime", currentTimeObj);
+                        }
+                        if (durationObj instanceof String) {
+                            data.put("duration", Double.parseDouble((String) durationObj));
+                        } else if (durationObj != null) {
+                            data.put("duration", durationObj);
+                        }
+                        Object pidObj = this.getInfo().get("fromPlayerId");
+                        String pid = pidObj instanceof String ? (String) pidObj : null;
+                        Object cto = this.getInfo().get("currentTime");
+                        double sec = 0;
+                        if (cto instanceof String) {
+                          sec = Double.parseDouble((String) cto);
+                        } else if (cto instanceof Number) {
+                          sec = ((Number) cto).doubleValue();
+                        }
+                        persistLastKnownVideoPosition(pid, sec);
+                        notifyListeners("jeepCapVideoPlayerPositionUpdate", data);
+                        return;
+                    }
+                }
+            );
+        NotificationCenter
+            .defaultCenter()
+            .addMethodForNotification(
+                "playerItemSeekCompleted",
+                new MyRunnable() {
+                    @Override
+                    public void run() {
+                        JSObject data = new JSObject();
+                        data.put("fromPlayerId", this.getInfo().get("fromPlayerId"));
+                        Object fromObj = this.getInfo().get("fromPosition");
+                        Object toObj = this.getInfo().get("toPosition");
+                        Object durationObj = this.getInfo().get("duration");
+                        if (fromObj instanceof String) {
+                            data.put("fromPosition", Double.parseDouble((String) fromObj));
+                        } else {
+                            data.put("fromPosition", fromObj);
+                        }
+                        if (toObj instanceof String) {
+                            data.put("toPosition", Double.parseDouble((String) toObj));
+                        } else {
+                            data.put("toPosition", toObj);
+                        }
+                        if (durationObj instanceof String) {
+                            data.put("duration", Double.parseDouble((String) durationObj));
+                        } else if (durationObj != null) {
+                            data.put("duration", durationObj);
+                        }
+                        Object pidObj = this.getInfo().get("fromPlayerId");
+                        String pid = pidObj instanceof String ? (String) pidObj : null;
+                        double toSec = 0;
+                        if (toObj instanceof String) {
+                          toSec = Double.parseDouble((String) toObj);
+                        } else if (toObj instanceof Number) {
+                          toSec = ((Number) toObj).doubleValue();
+                        }
+                        persistLastKnownVideoPosition(pid, toSec);
+                        notifyListeners("jeepCapVideoPlayerSeek", data);
+                        return;
+                    }
+                }
+            );
+        NotificationCenter
+            .defaultCenter()
+            .addMethodForNotification(
+                "playerItemSubtitleChange",
+                new MyRunnable() {
+                    @Override
+                    public void run() {
+                        JSObject data = new JSObject();
+                        data.put("fromPlayerId", this.getInfo().get("fromPlayerId"));
+                        data.put("language", this.getInfo().get("language"));
+                        Object trackIdObj = this.getInfo().get("trackId");
+                        if (trackIdObj != null) {
+                            data.put("trackId", trackIdObj);
+                        }
+                        notifyListeners("jeepCapVideoPlayerSubtitleChange", data);
+                        return;
+                    }
+                }
+            );
+        NotificationCenter
+            .defaultCenter()
+            .addMethodForNotification(
                 "playerItemEnd",
                 new MyRunnable() {
                     @Override
@@ -1034,7 +1327,7 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                                         FrameLayout frameLayoutView = getBridge().getActivity().findViewById(frameLayoutViewId);
 
                                         if (frameLayoutView != null) {
-                                            ((ViewGroup) getBridge().getWebView().getParent()).removeView(frameLayoutView);
+                                            getOverlayRoot().removeView(frameLayoutView);
                                             fragmentUtils.removeFragment(fsFragment);
                                         }
                                         fsFragment = null;
@@ -1057,7 +1350,15 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                         final JSObject data = new JSObject();
                         if (Integer.valueOf((String) this.getInfo().get("dismiss")) == 1) ret = true;
                         data.put("dismiss", ret);
-                        data.put("currentTime", this.getInfo().get("currentTime"));
+                        Object exitTimeObj = this.getInfo().get("currentTime");
+                        double exitSec = 0;
+                        if (exitTimeObj instanceof String) {
+                            exitSec = Double.parseDouble((String) exitTimeObj);
+                        } else if (exitTimeObj instanceof Number) {
+                            exitSec = ((Number) exitTimeObj).doubleValue();
+                        }
+                        data.put("currentTime", exitSec);
+                        persistLastKnownVideoPosition(fsPlayerId, exitSec);
                         bridge
                             .getActivity()
                             .runOnUiThread(
@@ -1067,7 +1368,7 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                                         FrameLayout frameLayoutView = getBridge().getActivity().findViewById(frameLayoutViewId);
 
                                         if (frameLayoutView != null) {
-                                            ((ViewGroup) getBridge().getWebView().getParent()).removeView(frameLayoutView);
+                                            getOverlayRoot().removeView(frameLayoutView);
                                             fragmentUtils.removeFragment(fsFragment);
                                         }
                                         fsFragment = null;
@@ -1090,7 +1391,7 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                         // Get the previously saved call
                         FrameLayout pickerLayoutView = getBridge().getActivity().findViewById(pickerLayoutViewId);
                         if (pickerLayoutView != null) {
-                            ((ViewGroup) getBridge().getWebView().getParent()).removeView(pickerLayoutView);
+                            getOverlayRoot().removeView(pickerLayoutView);
                             fragmentUtils.removeFragment(pkFragment);
                         }
                         pkFragment = null;
@@ -1118,7 +1419,10 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                                 isTV,
                                 fsPlayerId,
                                 true,
-                                videoId
+                                videoId,
+                                subtitleTracks,
+                                selectedSubtitleId,
+                                positionUpdateInterval
                             );
                         } else {
                             Toast.makeText(context, "No Video files found ", Toast.LENGTH_SHORT).show();
@@ -1157,9 +1461,30 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
         Boolean isTV,
         String playerId,
         Boolean isInternal,
-        Long videoId
+        Long videoId,
+        List<SubtitleTrack> subtitleTracks,
+        String selectedSubtitleId,
+        int positionUpdateInterval
     ) {
         Log.v(TAG, "§§§§ createFullScreenFragment chromecast: " + chromecast);
+
+        final String errorPlayerId = playerId;
+        VideoDrm.OpenAttempt drmAttempt = VideoDrm.open(
+            drmOptions,
+            error ->
+                notifyListeners(
+                    "jeepCapVideoPlayerError",
+                    VideoDrm.errorListenerData(errorPlayerId, VideoDrm.typedError(error))
+                )
+        );
+        if (VideoDrm.CODE_NO_PROVIDER.equals(drmAttempt.failureCode)) {
+            ret.put("result", false);
+            ret.put("code", VideoDrm.CODE_NO_PROVIDER);
+            call.resolve(ret);
+            return;
+        }
+        final VideoDrmSession drmSession = drmAttempt.session;
+        final FullscreenExoPlayerFragment previousFragment = fsFragment;
 
         fsFragment =
             implementation.createFullScreenFragment(
@@ -1183,8 +1508,16 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                 isTV,
                 playerId,
                 isInternal,
-                videoId
+                videoId,
+                subtitleTracks,
+                selectedSubtitleId,
+                positionUpdateInterval,
+                drmSession
             );
+        if (initialSeekMs > 0) {
+            fsFragment.setInitialPlaybackPositionMs(initialSeekMs);
+            Log.v(TAG, "initPlayer initialSeekMs=" + initialSeekMs);
+        }
         bridge
             .getActivity()
             .runOnUiThread(
@@ -1195,8 +1528,15 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                         ret.put("method", "initPlayer");
                         FrameLayout frameLayoutView = getBridge().getActivity().findViewById(frameLayoutViewId);
                         if (frameLayoutView != null) {
-                            ret.put("result", false);
-                            ret.put("message", "FrameLayout for ExoPlayer already exists");
+                            // A player is still on screen (stopAllPlayers only pauses it): replace it
+                            // in the same container. The old fragment releases its own player and DRM
+                            // session and must not report an exit, or JS would hand audio back.
+                            if (previousFragment != null && previousFragment != fsFragment) {
+                                previousFragment.releaseForReplacement();
+                            }
+                            // FragmentTransaction.replace removes the previous fragment.
+                            fragmentUtils.loadFragment(fsFragment, frameLayoutViewId);
+                            ret.put("result", true);
                         } else {
                             // Initialize a new FrameLayout as container for fragment
                             frameLayoutView = new FrameLayout(getActivity().getApplicationContext());
@@ -1208,7 +1548,7 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                             // Apply the Layout Parameters to frameLayout
                             frameLayoutView.setLayoutParams(lp);
 
-                            ((ViewGroup) getBridge().getWebView().getParent()).addView(frameLayoutView);
+                            getOverlayRoot().addView(frameLayoutView);
                             fragmentUtils.loadFragment(fsFragment, frameLayoutViewId);
                             ret.put("result", true);
                         }
@@ -1244,7 +1584,7 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                             // Apply the Layout Parameters to frameLayout
                             pickerLayoutView.setLayoutParams(lp);
 
-                            ((ViewGroup) getBridge().getWebView().getParent()).addView(pickerLayoutView);
+                            getOverlayRoot().addView(pickerLayoutView);
                             fragmentUtils.loadFragment(pkFragment, pickerLayoutViewId);
                             ret.put("result", true);
                         }
@@ -1253,4 +1593,199 @@ public class CapacitorVideoPlayerPlugin extends Plugin {
                 }
             );
     }
+
+    /**
+     * Activity content root for fullscreen overlays — unpadded by Capacitor SystemBars inset handling.
+     */
+    private ViewGroup getOverlayRoot() {
+        return getBridge().getActivity().findViewById(android.R.id.content);
+    }
+
+    @PluginMethod
+    public void getSubtitleTracks(final PluginCall call) {
+        this.call = call;
+        JSObject ret = new JSObject();
+        ret.put("method", "getSubtitleTracks");
+        String playerId = call.getString("playerId");
+        if (playerId == null) {
+            ret.put("result", false);
+            ret.put("message", "Must provide a PlayerId");
+            call.resolve(ret);
+            return;
+        }
+        if ("fullscreen".equals(mode) && fsPlayerId.equals(playerId)) {
+            bridge
+                .getActivity()
+                .runOnUiThread(
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            JSObject ret = new JSObject();
+                            ret.put("method", "getSubtitleTracks");
+                            if (fsFragment != null) {
+                                try {
+                                    List<SubtitleTrack> tracks = fsFragment.subtitleTracks != null 
+                                        ? fsFragment.subtitleTracks 
+                                        : new ArrayList<>();
+                                    JSONArray tracksArray = new JSONArray();
+                                    for (SubtitleTrack track : tracks) {
+                                        JSONObject trackObj = new JSONObject();
+                                        trackObj.put("id", track.getId());
+                                        trackObj.put("language", track.getLanguage());
+                                        trackObj.put("label", track.getLabel());
+                                        trackObj.put("isSelected", track.getId().equals(fsFragment.selectedSubtitleId));
+                                        trackObj.put("isAvailable", true);
+                                        tracksArray.put(trackObj);
+                                    }
+                                    ret.put("result", true);
+                                    ret.put("value", tracksArray);
+                                } catch (JSONException e) {
+                                    ret.put("result", false);
+                                    ret.put("message", "Error building tracks: " + e.getMessage());
+                                }
+                                call.resolve(ret);
+                            } else {
+                                ret.put("result", false);
+                                ret.put("message", "Fullscreen fragment is not defined");
+                                call.resolve(ret);
+                            }
+                        }
+                    }
+                );
+        } else {
+            ret.put("result", false);
+            ret.put("message", "player is not defined");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void selectSubtitleTrack(final PluginCall call) {
+        this.call = call;
+        JSObject ret = new JSObject();
+        ret.put("method", "selectSubtitleTrack");
+        String playerId = call.getString("playerId");
+        String trackId = call.getString("trackId");
+        if (playerId == null) {
+            ret.put("result", false);
+            ret.put("message", "Must provide a PlayerId");
+            call.resolve(ret);
+            return;
+        }
+        if ("fullscreen".equals(mode) && fsPlayerId.equals(playerId)) {
+            bridge
+                .getActivity()
+                .runOnUiThread(
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            JSObject ret = new JSObject();
+                            ret.put("method", "selectSubtitleTrack");
+                            if (fsFragment != null) {
+                                if (trackId == null || trackId.isEmpty()) {
+                                    fsFragment.disableSubtitles();
+                                    ret.put("result", true);
+                                    ret.put("value", null);
+                                } else {
+                                    fsFragment.selectSubtitleTrack(trackId);
+                                    ret.put("result", true);
+                                    ret.put("value", trackId);
+                                }
+                                call.resolve(ret);
+                            } else {
+                                ret.put("result", false);
+                                ret.put("message", "Fullscreen fragment is not defined");
+                                call.resolve(ret);
+                            }
+                        }
+                    }
+                );
+        } else {
+            ret.put("result", false);
+            ret.put("message", "player is not defined");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void disableSubtitles(final PluginCall call) {
+        this.call = call;
+        JSObject ret = new JSObject();
+        ret.put("method", "disableSubtitles");
+        String playerId = call.getString("playerId");
+        if (playerId == null) {
+            ret.put("result", false);
+            ret.put("message", "Must provide a PlayerId");
+            call.resolve(ret);
+            return;
+        }
+        if ("fullscreen".equals(mode) && fsPlayerId.equals(playerId)) {
+            bridge
+                .getActivity()
+                .runOnUiThread(
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            JSObject ret = new JSObject();
+                            ret.put("method", "disableSubtitles");
+                            if (fsFragment != null) {
+                                fsFragment.disableSubtitles();
+                                ret.put("result", true);
+                                ret.put("value", null);
+                                call.resolve(ret);
+                            } else {
+                                ret.put("result", false);
+                                ret.put("message", "Fullscreen fragment is not defined");
+                                call.resolve(ret);
+                            }
+                        }
+                    }
+                );
+        } else {
+            ret.put("result", false);
+            ret.put("message", "player is not defined");
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void getSelectedSubtitleTrack(final PluginCall call) {
+        this.call = call;
+        JSObject ret = new JSObject();
+        ret.put("method", "getSelectedSubtitleTrack");
+        String playerId = call.getString("playerId");
+        if (playerId == null) {
+            ret.put("result", false);
+            ret.put("message", "Must provide a PlayerId");
+            call.resolve(ret);
+            return;
+        }
+        if ("fullscreen".equals(mode) && fsPlayerId.equals(playerId)) {
+            bridge
+                .getActivity()
+                .runOnUiThread(
+                    new Runnable() {
+                        @Override
+                        public void run() {
+                            JSObject ret = new JSObject();
+                            ret.put("method", "getSelectedSubtitleTrack");
+                            if (fsFragment != null) {
+                                ret.put("result", true);
+                                ret.put("value", fsFragment.selectedSubtitleId);
+                                call.resolve(ret);
+                            } else {
+                                ret.put("result", false);
+                                ret.put("message", "Fullscreen fragment is not defined");
+                                call.resolve(ret);
+                            }
+                        }
+                    }
+                );
+        } else {
+            ret.put("result", false);
+            ret.put("message", "player is not defined");
+            call.resolve(ret);
+        }
+    }
+
 }

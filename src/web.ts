@@ -9,6 +9,9 @@ import type {
   capVideoMutedOptions,
   capVideoRateOptions,
   capVideoPlayerResult,
+  SubtitleTrack,
+  capSubtitleTrackOptions,
+  SubtitleTrackInfo,
 } from './definitions';
 import { VideoPlayer } from './web-utils/videoplayer';
 
@@ -22,12 +25,75 @@ export class CapacitorVideoPlayerWeb
   implements CapacitorVideoPlayerPlugin
 {
   private _players: any = [];
+  /** Web: mirrors native last-known storage for `getLastKnownPosition`. */
+  private _lastKnownByPlayerId: Record<string, number> = {};
   private videoContainer!: HTMLDivElement | null;
   private mode!: string;
+  /** Same function references required for removeEventListener; idempotent add/remove pair. */
+  private _documentListenersAttached = false;
+
+  private readonly _onVideoPlayerPlay = (ev: Event): void => {
+    this.handlePlayerPlay((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerPause = (ev: Event): void => {
+    this.handlePlayerPause((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerEnded = (ev: Event): void => {
+    this.handlePlayerEnded((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerReady = (ev: Event): void => {
+    this.handlePlayerReady((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerExit = (): void => {
+    this.handlePlayerExit();
+  };
+  private readonly _onVideoPlayerPositionUpdate = (ev: Event): void => {
+    this.handlePlayerPositionUpdate((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerSeekCompleted = (ev: Event): void => {
+    this.handlePlayerSeekCompleted((ev as CustomEvent).detail);
+  };
+  private readonly _onVideoPlayerSubtitleChange = (ev: Event): void => {
+    this.handlePlayerSubtitleChange((ev as CustomEvent).detail);
+  };
 
   constructor() {
     super();
     this.addListeners();
+  }
+
+  /**
+   * Convert legacy single subtitle API to new array format
+   * @private
+   */
+  private normalizeSubtitleTracks(
+    options: capVideoPlayerOptions,
+  ): SubtitleTrack[] | null {
+    // If new API is used, return as-is
+    if (options.subtitles && options.subtitles.length > 0) {
+      return options.subtitles;
+    }
+
+    // Backward compatibility: convert old API to new format
+    if (options.subtitle) {
+      console.warn(
+        '[CapacitorVideoPlayer] The "subtitle" option is deprecated. Use "subtitles" array instead.',
+      );
+      const track: SubtitleTrack = {
+        id: options.language || 'default',
+        url: options.subtitle,
+        language: options.language || 'en',
+        label: options.language
+          ? new Intl.DisplayNames(['en'], { type: 'language' }).of(
+              options.language,
+            ) || options.language
+          : 'Subtitle',
+        isDefault: true,
+      };
+      return [track];
+    }
+
+    return null;
   }
 
   async echo(options: { value: string }): Promise<capVideoPlayerResult> {
@@ -48,6 +114,11 @@ export class CapacitorVideoPlayerWeb
         method: 'initPlayer',
         message: 'Must provide a capVideoPlayerOptions object',
       });
+    }
+
+    const drmBlocked = webDrmNotSupported(options);
+    if (drmBlocked != null) {
+      return Promise.resolve(drmBlocked);
     }
 
     this.mode = options.mode ? options.mode : '';
@@ -107,6 +178,15 @@ export class CapacitorVideoPlayerWeb
       if (this.mode === 'embedded') {
         playerSize = this.checkSize(options);
       }
+      // Normalize subtitle tracks (backward compatibility)
+      const subtitleTracks = this.normalizeSubtitleTracks(options);
+      const selectedSubtitleId = options.selectedSubtitleId || null;
+      const positionUpdateInterval = options.positionUpdateInterval && options.positionUpdateInterval > 0 
+        ? options.positionUpdateInterval 
+        : 5;
+
+      this.addListeners();
+
       const result = await this._initializeVideoPlayer(
         url,
         playerId,
@@ -116,6 +196,10 @@ export class CapacitorVideoPlayerWeb
         loopOnEnd,
         componentTag,
         playerSize,
+        subtitleTracks,
+        selectedSubtitleId,
+        options.subtitleOptions,
+        positionUpdateInterval,
       );
       return Promise.resolve({ result: result });
     } else {
@@ -530,6 +614,22 @@ export class CapacitorVideoPlayerWeb
       });
     }
   }
+
+  async getLastKnownPosition(
+    options: capVideoPlayerIdOptions,
+  ): Promise<capVideoPlayerResult> {
+    let playerId = options?.playerId ? options.playerId : '';
+    if (playerId == null || playerId.length === 0) {
+      playerId = 'fullscreen';
+    }
+    const v = this._lastKnownByPlayerId[playerId] ?? 0;
+    return Promise.resolve({
+      method: 'getLastKnownPosition',
+      result: true,
+      value: v,
+    });
+  }
+
   /**
    * Get the current time of the current video from a given playerId
    *
@@ -583,6 +683,163 @@ export class CapacitorVideoPlayerWeb
       value: true,
     });
   }
+  /**
+   * Exit fullscreen mode for a given playerId
+   *
+   */
+  async exitFullScreen(options: capVideoPlayerIdOptions): Promise<capVideoPlayerResult> {
+    if (options == null) {
+      return Promise.resolve({
+        result: false,
+        method: 'exitFullScreen',
+        message: 'Must provide a capVideoPlayerIdOptions object',
+      });
+    }
+    
+    let playerId: string = options.playerId ? options.playerId : '';
+    if (playerId == null || playerId.length === 0) {
+      playerId = 'fullscreen';
+    }
+    
+    if (this._players[playerId]) {
+      // Pause the video if it's playing
+      if (!this._players[playerId].videoEl.paused) {
+        this._players[playerId].videoEl.pause();
+      }
+      
+      // Remove the player from the array
+      delete this._players[playerId];
+      
+      // Remove the video container if it exists
+      if (this.videoContainer) {
+        this.videoContainer.remove();
+        this.videoContainer = null;
+      }
+      
+      return Promise.resolve({
+        method: 'exitFullScreen',
+        result: true,
+        value: true,
+      });
+    } else {
+      return Promise.resolve({
+        method: 'exitFullScreen',
+        result: false,
+        message: 'Given PlayerId does not exist',
+      });
+    }
+  }
+
+  /**
+   * Get available subtitle tracks for a player
+   */
+  async getSubtitleTracks(
+    options: capVideoPlayerIdOptions,
+  ): Promise<capVideoPlayerResult> {
+    if (options == null) {
+      return Promise.resolve({
+        result: false,
+        method: 'getSubtitleTracks',
+        message: 'Must provide a capVideoPlayerIdOptions object',
+      });
+    }
+    let playerId: string = options.playerId ? options.playerId : '';
+    if (playerId == null || playerId.length === 0) {
+      playerId = 'fullscreen';
+    }
+    if (this._players[playerId]) {
+      const tracks: SubtitleTrackInfo[] = this._players[playerId].getSubtitleTracks();
+      return Promise.resolve({
+        method: 'getSubtitleTracks',
+        result: true,
+        value: tracks,
+      });
+    } else {
+      return Promise.resolve({
+        method: 'getSubtitleTracks',
+        result: false,
+        message: 'Given PlayerId does not exist',
+      });
+    }
+  }
+
+  /**
+   * Select a subtitle track by ID
+   */
+  async selectSubtitleTrack(
+    options: capSubtitleTrackOptions,
+  ): Promise<capVideoPlayerResult> {
+    if (options == null) {
+      return Promise.resolve({
+        result: false,
+        method: 'selectSubtitleTrack',
+        message: 'Must provide a capSubtitleTrackOptions object',
+      });
+    }
+    let playerId: string = options.playerId ? options.playerId : '';
+    if (playerId == null || playerId.length === 0) {
+      playerId = 'fullscreen';
+    }
+    if (this._players[playerId]) {
+      const success = await this._players[playerId].selectSubtitleTrack(options.trackId);
+      return Promise.resolve({
+        method: 'selectSubtitleTrack',
+        result: success,
+        value: options.trackId,
+      });
+    } else {
+      return Promise.resolve({
+        method: 'selectSubtitleTrack',
+        result: false,
+        message: 'Given PlayerId does not exist',
+      });
+    }
+  }
+
+  /**
+   * Disable subtitles (hide current track)
+   */
+  async disableSubtitles(
+    options: capVideoPlayerIdOptions,
+  ): Promise<capVideoPlayerResult> {
+    return this.selectSubtitleTrack({
+      playerId: options.playerId,
+      trackId: null,
+    });
+  }
+
+  /**
+   * Get currently selected subtitle track
+   */
+  async getSelectedSubtitleTrack(
+    options: capVideoPlayerIdOptions,
+  ): Promise<capVideoPlayerResult> {
+    if (options == null) {
+      return Promise.resolve({
+        result: false,
+        method: 'getSelectedSubtitleTrack',
+        message: 'Must provide a capVideoPlayerIdOptions object',
+      });
+    }
+    let playerId: string = options.playerId ? options.playerId : '';
+    if (playerId == null || playerId.length === 0) {
+      playerId = 'fullscreen';
+    }
+    if (this._players[playerId]) {
+      const trackId = this._players[playerId].getSelectedSubtitleTrack();
+      return Promise.resolve({
+        method: 'getSelectedSubtitleTrack',
+        result: true,
+        value: trackId,
+      });
+    } else {
+      return Promise.resolve({
+        method: 'getSelectedSubtitleTrack',
+        result: false,
+        message: 'Given PlayerId does not exist',
+      });
+    }
+  }
   private checkSize(options: capVideoPlayerOptions): IPlayerSize {
     const playerSize: IPlayerSize = {
       width: options.width ? options.width : 320,
@@ -608,6 +865,10 @@ export class CapacitorVideoPlayerWeb
     loopOnEnd: boolean,
     componentTag: string,
     playerSize: IPlayerSize,
+    subtitleTracks: SubtitleTrack[] | null,
+    selectedSubtitleId: string | null,
+    subtitleOptions?: any,
+    positionUpdateInterval?: number,
   ): Promise<any> {
     const videoURL: string = url
       ? url.indexOf('%2F') == -1
@@ -642,6 +903,10 @@ export class CapacitorVideoPlayerWeb
         2,
         playerSize.width,
         playerSize.height,
+        subtitleTracks,
+        selectedSubtitleId,
+        subtitleOptions,
+        positionUpdateInterval,
       );
       await this._players[playerId].initialize();
     } else if (mode === 'fullscreen') {
@@ -654,6 +919,12 @@ export class CapacitorVideoPlayerWeb
         loopOnEnd,
         this.videoContainer,
         99995,
+        undefined,
+        undefined,
+        subtitleTracks,
+        selectedSubtitleId,
+        subtitleOptions,
+        positionUpdateInterval,
       );
       await this._players['fullscreen'].initialize();
     } else {
@@ -713,40 +984,89 @@ export class CapacitorVideoPlayerWeb
   private handlePlayerReady(data: any) {
     this.notifyListeners('jeepCapVideoPlayerReady', data);
   }
+  private handlePlayerPositionUpdate(data: any) {
+    // `fromPlayerId` mirrors the native key; fall back to `playerId` for defensive coverage.
+    const rawId = data?.fromPlayerId ?? data?.playerId;
+    const pid = rawId != null ? String(rawId) : '';
+    const ct = data?.currentTime;
+    if (pid.length > 0 && typeof ct === 'number' && Number.isFinite(ct)) {
+      this._lastKnownByPlayerId[pid] = ct;
+    }
+    this.notifyListeners('jeepCapVideoPlayerPositionUpdate', data);
+  }
+  private handlePlayerSeekCompleted(data: any) {
+    this.notifyListeners('jeepCapVideoPlayerSeek', data);
+  }
+  private handlePlayerSubtitleChange(data: any) {
+    this.notifyListeners('jeepCapVideoPlayerSubtitleChange', data);
+  }
 
   private addListeners() {
-    document.addEventListener('videoPlayerPlay', (ev: any) => {
-      this.handlePlayerPlay(ev.detail);
-    },false);
-    document.addEventListener('videoPlayerPause', (ev: any) => {
-      this.handlePlayerPause(ev.detail);
-    },false);
-    document.addEventListener('videoPlayerEnded', (ev: any) => {
-      this.handlePlayerEnded(ev.detail);
-    },false);
-    document.addEventListener('videoPlayerReady', (ev: any) => {
-      this.handlePlayerReady(ev.detail);
-    },false);
-    document.addEventListener('videoPlayerExit', () => {
-      this.handlePlayerExit();
-    },false);
+    if (this._documentListenersAttached) {
+      return;
+    }
+    document.addEventListener('videoPlayerPlay', this._onVideoPlayerPlay, false);
+    document.addEventListener('videoPlayerPause', this._onVideoPlayerPause, false);
+    document.addEventListener('videoPlayerEnded', this._onVideoPlayerEnded, false);
+    document.addEventListener('videoPlayerReady', this._onVideoPlayerReady, false);
+    document.addEventListener('videoPlayerExit', this._onVideoPlayerExit, false);
+    document.addEventListener(
+      'videoPlayerPositionUpdate',
+      this._onVideoPlayerPositionUpdate,
+      false,
+    );
+    document.addEventListener(
+      'videoPlayerSeekCompleted',
+      this._onVideoPlayerSeekCompleted,
+      false,
+    );
+    document.addEventListener(
+      'videoPlayerSubtitleChange',
+      this._onVideoPlayerSubtitleChange,
+      false,
+    );
+    this._documentListenersAttached = true;
   }
 
   private removeListeners() {
-    document.removeEventListener('videoPlayerPlay', (ev: any) => {
-      this.handlePlayerPlay(ev.detail);
-    },false);
-    document.removeEventListener('videoPlayerPause', (ev: any) => {
-      this.handlePlayerPause(ev.detail);
-    },false);
-    document.removeEventListener('videoPlayerEnded', (ev: any) => {
-      this.handlePlayerEnded(ev.detail);
-    },false);
-    document.removeEventListener('videoPlayerReady', (ev: any) => {
-      this.handlePlayerReady(ev.detail);
-    },false);
-    document.removeEventListener('videoPlayerExit', () => {
-      this.handlePlayerExit();
-    },false);
+    if (!this._documentListenersAttached) {
+      return;
+    }
+    document.removeEventListener('videoPlayerPlay', this._onVideoPlayerPlay, false);
+    document.removeEventListener('videoPlayerPause', this._onVideoPlayerPause, false);
+    document.removeEventListener('videoPlayerEnded', this._onVideoPlayerEnded, false);
+    document.removeEventListener('videoPlayerReady', this._onVideoPlayerReady, false);
+    document.removeEventListener('videoPlayerExit', this._onVideoPlayerExit, false);
+    document.removeEventListener(
+      'videoPlayerPositionUpdate',
+      this._onVideoPlayerPositionUpdate,
+      false,
+    );
+    document.removeEventListener(
+      'videoPlayerSeekCompleted',
+      this._onVideoPlayerSeekCompleted,
+      false,
+    );
+    document.removeEventListener(
+      'videoPlayerSubtitleChange',
+      this._onVideoPlayerSubtitleChange,
+      false,
+    );
+    this._documentListenersAttached = false;
   }
+}
+
+/** iOS/web refuse `drm` before creating a player. */
+export function webDrmNotSupported(
+  options: capVideoPlayerOptions,
+): capVideoPlayerResult | null {
+  if (options.drm == null) {
+    return null;
+  }
+  return {
+    result: false,
+    method: 'initPlayer',
+    code: 'notSupported',
+    message: 'DRM not supported on this platform yet',
+  };
 }

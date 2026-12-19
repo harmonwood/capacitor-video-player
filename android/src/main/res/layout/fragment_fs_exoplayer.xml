@@ -10,7 +10,7 @@
     android:keepScreenOn="true"
     tools:context="com.jeep.plugin.capacitor.capacitorvideoplayer.FullscreenExoPlayerFragment">
 
-    <com.google.android.exoplayer2.ui.StyledPlayerView
+    <androidx.media3.ui.PlayerView
       android:id="@+id/videoViewId"
       android:layout_width="match_parent"
       android:layout_height="match_parent"
@@ -21,7 +21,7 @@
       app:use_controller="true"
       app:show_buffering="never"
       app:animation_enabled="false"
-      android:animateLayoutChanges="true"
+      app:resize_mode="fit"
       app:controller_layout_id="@layout/exo_playback_control_view"/>
 
     <ProgressBar
