@@ -4,6 +4,9 @@
 
 ## [9.0.0] - 2026-12-19
 
+### Fixed
+- **Android unit tests:** Robolectric `@Config(sdk = 34)` so tests match minSdk 26 (sdk 24 could not parse the library manifest).
+
 ### Changed
 - Capacitor 9: peer `@capacitor/core` `>=9.0.0`, iOS 16, minSdk 26, AGP 9. Requires Node 24+.
 
