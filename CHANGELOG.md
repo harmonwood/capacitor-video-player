@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## [9.0.1] - 2026-12-20
+
+### Fixed
+- **npm:** republish from the green `v9.0.0` Android tag (`ff4b02f`). Runtime matches 9.0.0; the first 9.0.0 publish ran while `test-android` was still red.
+
+### Changed
+- **CI:** `publish-npm` waits for `test-android` as well as version validation.
+
 ## [9.0.0] - 2026-12-19
 
 ### Fixed
