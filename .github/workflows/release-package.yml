@@ -83,7 +83,15 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org/
       - run: npm ci
-      - run: npm publish
+      - name: Publish to npm
+        run: |
+          PKG=$(node -p "require('./package.json').name")
+          VER=$(node -p "require('./package.json').version")
+          if npm view "${PKG}@${VER}" version >/dev/null 2>&1; then
+            echo "Already published ${PKG}@${VER} — skipping"
+          else
+            npm publish
+          fi
 
   create-release:
     needs: [publish-npm]
