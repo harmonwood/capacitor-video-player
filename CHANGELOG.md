@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [9.0.0] - 2026-12-19
+
+### Changed
+- Capacitor 9: peer `@capacitor/core` `>=9.0.0`, iOS 16, minSdk 26, AGP 9. Requires Node 24+.
+
 ## [8.4.5] - 2026-12-01
 
 ### Fixed
