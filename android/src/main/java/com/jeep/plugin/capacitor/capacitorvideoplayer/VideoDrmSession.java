@@ -17,5 +17,12 @@ public interface VideoDrmSession {
 
   void start();
 
+  /**
+   * Reports whether the player plays (buffering counts as playing), also for changes from the
+   * notification, lock screen or audio focus. May repeat the same value. Forward it to drm-kit
+   * {@code setPlaying}; a session without renewals ignores it.
+   */
+  void setPlaying(boolean playing);
+
   void release();
 }

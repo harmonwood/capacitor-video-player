@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## [9.1.0] - 2026-12-24
+
+### Changed
+- **BREAKING (DRM hosts):** `VideoDrmSession` has a new required method `setPlaying`. The plugin reports play and pause to it, also from the lock screen, notification and audio focus. Forward it to drm-kit 0.5.0 `setPlaying`; sessions without renewals can ignore it. Apps without DRM need no change.
 
 ## [9.0.1] - 2026-12-20
 

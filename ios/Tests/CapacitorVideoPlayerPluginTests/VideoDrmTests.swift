@@ -118,6 +118,7 @@ private final class FakeVideoDrmSession: VideoDrmSession {
     var onError: ((String) -> Void)?
     var attachedAsset: AVURLAsset?
     var startCalled = false
+    var playStates: [Bool] = []
     var releaseCalled = false
     var hasKitSession = true
 
@@ -127,6 +128,10 @@ private final class FakeVideoDrmSession: VideoDrmSession {
 
     func start() {
         startCalled = true
+    }
+
+    func setPlaying(_ playing: Bool) {
+        playStates.append(playing)
     }
 
     func release() {

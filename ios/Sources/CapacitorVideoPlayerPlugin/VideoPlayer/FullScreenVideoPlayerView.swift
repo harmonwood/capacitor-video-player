@@ -2438,6 +2438,7 @@ open class FullScreenVideoPlayerView: UIView {
             .observe(\.rate, options: [.new, .old], changeHandler: {[weak self] (player, _) in
                 guard let self = self else { return }
                 let rate: Float = player.rate
+                self.drmSession?.setPlaying(rate != 0)
                 if let item = self.playerItem {
                     self._currentTime = CMTimeGetSeconds(item.currentTime())
                     self._duration = CMTimeGetSeconds(item.duration)

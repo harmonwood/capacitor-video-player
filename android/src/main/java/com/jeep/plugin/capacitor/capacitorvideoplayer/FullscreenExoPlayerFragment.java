@@ -568,6 +568,9 @@ public class FullscreenExoPlayerFragment extends Fragment {
 
         @Override
         public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+          if (drmSession != null) {
+            drmSession.setPlaying(playWhenReady);
+          }
           if (
             player.getPlaybackState() == Player.STATE_READY &&
             !firstReadyToPlay &&

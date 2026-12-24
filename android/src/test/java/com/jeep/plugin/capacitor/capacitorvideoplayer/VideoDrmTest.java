@@ -170,6 +170,9 @@ public class VideoDrmTest {
     public void start() {}
 
     @Override
+    public void setPlaying(boolean playing) {}
+
+    @Override
     public void release() {}
   }
 }

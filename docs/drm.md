@@ -41,7 +41,7 @@ import CapacitorVideoPlayerPlugin
 VideoDrm.setProvider(MyFairPlaySessionProvider())
 ```
 
-`MyFairPlaySessionProvider` implements the plugin's `VideoDrmProvider` protocol; its `open(_:onError:)` returns a `MyFairPlaySession` implementing `VideoDrmSession` (`attach(to: AVURLAsset)`, `start()`, `release()`) by wrapping drm-kit's `FairPlaySession`. As on Android, token/heartbeat URLs and the bearer token live in your app, never in the `drm` options. `AVMutableComposition` does not conform to `AVContentKeyRecipient`, so a host implementation should not attempt to re-register the DRM session against a rebuilt composition — the plugin already skips composition-based multi-subtitle-track merging while a session is attached, and plays the original asset directly instead.
+`MyFairPlaySessionProvider` implements the plugin's `VideoDrmProvider` protocol; its `open(_:onError:)` returns a `MyFairPlaySession` implementing `VideoDrmSession` (`attach(to: AVURLAsset)`, `start()`, `setPlaying(_:)`, `release()`) by wrapping drm-kit's `FairPlaySession`. As on Android, token/heartbeat URLs and the bearer token live in your app, never in the `drm` options. `AVMutableComposition` does not conform to `AVContentKeyRecipient`, so a host implementation should not attempt to re-register the DRM session against a rebuilt composition — the plugin already skips composition-based multi-subtitle-track merging while a session is attached, and plays the original asset directly instead.
 
 ## 3. Pass `drm` to `initPlayer`
 

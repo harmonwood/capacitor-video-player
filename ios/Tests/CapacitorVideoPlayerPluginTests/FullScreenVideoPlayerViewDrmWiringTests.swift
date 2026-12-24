@@ -32,6 +32,22 @@ final class FullScreenVideoPlayerViewDrmWiringTests: XCTestCase {
         XCTAssertTrue(session.releaseCalled)
     }
 
+    func test_playAndPauseAreReportedToTheDrmSession() {
+        let session = FakeVideoDrmSession()
+        let view = makeView(drmSession: session)
+        expectation(for: NSPredicate { _, _ in view.player != nil }, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+
+        view.player?.play()
+        expectation(for: NSPredicate { _, _ in session.playStates.last == true }, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+
+        view.player?.pause()
+        expectation(for: NSPredicate { _, _ in session.playStates.last == false }, evaluatedWith: nil)
+        waitForExpectations(timeout: 5)
+        view.cleanup()
+    }
+
     func test_drmHlsKeepsHttpsAndSkipsCustomScheme() {
         let session = FakeVideoDrmSession()
         let view = makeView(
@@ -108,6 +124,7 @@ final class FullScreenVideoPlayerViewDrmWiringTests: XCTestCase {
 private final class FakeVideoDrmSession: VideoDrmSession {
     var attachedAsset: AVURLAsset?
     var startCalled = false
+    var playStates: [Bool] = []
     var releaseCalled = false
     var hasKitSession = true
 
@@ -117,6 +134,10 @@ private final class FakeVideoDrmSession: VideoDrmSession {
 
     func start() {
         startCalled = true
+    }
+
+    func setPlaying(_ playing: Bool) {
+        playStates.append(playing)
     }
 
     func release() {

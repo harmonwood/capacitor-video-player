@@ -1,6 +1,6 @@
 {
   "name": "@dwbn/capacitor-video-player",
-  "version": "9.0.1",
+  "version": "9.1.0",
   "description": "Native fullscreen video player for Capacitor 9 (Android, iOS, Web): Media3 / AVPlayer, HLS and DASH, subtitles, picture-in-picture, Chromecast, Widevine DRM.",
   "main": "dist/plugin.cjs.js",
   "module": "dist/esm/index.js",
